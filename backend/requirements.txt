@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+openai>=1.30.0
+duckduckgo-search>=6.0.0
+python-multipart
+python-dotenv
+pypdf
+numpy
+aiofiles
