@@ -33,7 +33,7 @@ UPLOAD_DIR = ROOT / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 # ── app ───────────────────────────────────────────────────────────────────────
-app = FastAPI(title="AI Agent", version="1.0.0")
+app = FastAPI(title="Sybrai", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,

@@ -1,5 +1,5 @@
 /* ================================================================
-   AI Agent — Client-side JavaScript
+   Sybrai — Client-side JavaScript
    Handles: SSE streaming, markdown rendering, file upload,
             tool activity display, session management
    ================================================================ */
