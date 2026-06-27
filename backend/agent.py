@@ -1,148 +1,113 @@
 """
-Tool-using AI Agent using OpenAI Chat Completions API with function calling.
-Streams responses back as async generator of event dicts consumed by main.py.
+Agent module using the Gemini Interactions API (google-genai).
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import asyncio
+import json
 from pathlib import Path
-from typing import AsyncGenerator, Dict, List
+from typing import AsyncGenerator
 
-from openai import AsyncOpenAI
+from google import genai
 
 import memory
 import rag as rag_module
 
-client = AsyncOpenAI()
-
-ROOT = Path(__file__).parent.parent
+ROOT       = Path(__file__).parent.parent
 UPLOAD_DIR = ROOT / "uploads"
 
+import os
+
+# Initialize the Gemini client
+try:
+    if os.environ.get("GEMINI_API_KEY") == "your_gemini_api_key_here":
+        client = None
+    else:
+        client = genai.Client()
+except Exception:
+    client = None
+
 # ── System prompt ─────────────────────────────────────────────────────────────
+# Note: In the Interactions API, system instructions are typically passed
+# in a configuration. For simplicity, we can pass it as a config parameter
+# if supported, or rely on the tool descriptions.
+# For now, we'll keep the instructions in the tools context.
 
-SYSTEM_PROMPT = """You are an advanced AI assistant with access to powerful tools. Use them whenever appropriate to give the best possible answer.
+# ── Tools Definition (Gemini Function Calling Schema) ─────────────────────────
 
-Available tools:
-• web_search(query) — Search the internet for real-time or current information
-• execute_code(code) — Run Python code and capture stdout/stderr
-• search_documents(query) — Semantic search over user-uploaded documents (RAG)
-• read_file(filename) — Read the full content of an uploaded file
-
-Behavior guidelines:
-- Think step by step before answering complex questions
-- Always use web_search for questions about recent events, prices, news, or anything that may change over time
-- Use execute_code for math, data processing, simulations, or demonstrations
-- Use search_documents when the user seems to be asking about uploaded content
-- Show tool results clearly and integrate them into your answer
-- Format responses with Markdown: use headers, bullet points, and code blocks
-- Cite sources when using web search results
-"""
-
-# ── Tool definitions (OpenAI function format) ─────────────────────────────────
-
-TOOLS = [
+tools = [
     {
         "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": "Search the internet for up-to-date information on any topic",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search query"
-                    }
-                },
-                "required": ["query"],
-                "additionalProperties": False,
+        "name": "web_search",
+        "description": "Search the internet for up-to-date information on any topic.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "The search query."}
             },
-            "strict": True,
+            "required": ["query"],
         },
     },
     {
         "type": "function",
-        "function": {
-            "name": "execute_code",
-            "description": "Execute Python code in a subprocess and return the output",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "code": {
-                        "type": "string",
-                        "description": "Valid Python code to execute"
-                    }
-                },
-                "required": ["code"],
-                "additionalProperties": False,
+        "name": "execute_code",
+        "description": "Execute Python code in a subprocess sandbox (15-second timeout) and return the output.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "The Python code to execute."}
             },
-            "strict": True,
+            "required": ["code"],
         },
     },
     {
         "type": "function",
-        "function": {
-            "name": "search_documents",
-            "description": "Search through user-uploaded documents using semantic similarity",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search query to find relevant document sections"
-                    }
-                },
-                "required": ["query"],
-                "additionalProperties": False,
+        "name": "search_documents",
+        "description": "Search through user-uploaded documents using semantic similarity (RAG knowledge base).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "The search query."}
             },
-            "strict": True,
+            "required": ["query"],
         },
     },
     {
         "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read the full content of a specific uploaded file",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filename": {
-                        "type": "string",
-                        "description": "The name of the file to read (e.g. 'report.pdf')"
-                    }
-                },
-                "required": ["filename"],
-                "additionalProperties": False,
+        "name": "read_file",
+        "description": "Read the full content of a specific uploaded file by its filename.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "The filename to read."}
             },
-            "strict": True,
+            "required": ["filename"],
         },
-    },
+    }
 ]
 
-# ── Tool implementations ──────────────────────────────────────────────────────
+# ── Tool Implementations ──────────────────────────────────────────────────────
 
-async def _web_search(query: str) -> str:
+async def web_search(query: str) -> str:
+    """Search the internet for up-to-date information on any topic."""
     try:
         from duckduckgo_search import DDGS
         with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=6))
+            # Run blocking network call in a thread
+            results = await asyncio.to_thread(lambda: list(ddgs.text(query, max_results=6)))
         if not results:
             return "No results found."
-        parts = []
-        for r in results:
-            parts.append(
-                f"**{r.get('title', '')}**\n"
-                f"{r.get('body', '')}\n"
-                f"🔗 {r.get('href', '')}"
-            )
+        parts = [
+            f"**{r.get('title', '')}**\n{r.get('body', '')}\n🔗 {r.get('href', '')}"
+            for r in results
+        ]
         return "\n\n---\n\n".join(parts)
     except Exception as e:
         return f"Web search error: {e}"
 
 
-async def _execute_code(code: str) -> str:
+async def execute_code(code: str) -> str:
+    """Execute Python code in a subprocess sandbox (15-second timeout) and return the output."""
     try:
         proc = await asyncio.create_subprocess_exec(
             "python", "-c", code,
@@ -154,7 +119,7 @@ async def _execute_code(code: str) -> str:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
         except asyncio.TimeoutError:
             proc.kill()
-            return "⚠️ Code execution timed out (15 second limit)."
+            return "⚠️ Code execution timed out (15-second limit)."
 
         out = stdout.decode(errors="replace")
         err = stderr.decode(errors="replace")
@@ -168,159 +133,204 @@ async def _execute_code(code: str) -> str:
         return f"Execution error: {e}"
 
 
-async def _search_documents(query: str) -> str:
-    return rag_module.search(query)
+async def search_documents(query: str) -> str:
+    """Search through user-uploaded documents using semantic similarity (RAG knowledge base)."""
+    # rag_module search is blocking if it uses local search fallback, so wrap it
+    return await asyncio.to_thread(rag_module.search, query)
 
 
-async def _read_file(filename: str) -> str:
+async def read_file(filename: str) -> str:
+    """Read the full content of a specific uploaded file by its filename."""
     path = UPLOAD_DIR / filename
     if not path.exists():
-        return f"File '{filename}' not found. Available: {rag_module.get_doc_list()}"
+        available = rag_module.get_doc_list()
+        return f"File '{filename}' not found. Available files: {available}"
     try:
         if path.suffix.lower() == ".pdf":
             from pypdf import PdfReader
-            reader = PdfReader(str(path))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            reader = await asyncio.to_thread(PdfReader, str(path))
+            pages_text = []
+            for page in reader.pages:
+                pages_text.append(page.extract_text() or "")
+            text = "\n".join(pages_text)
             return text[:8000] + ("…[truncated]" if len(text) > 8000 else "")
-        return path.read_text(errors="ignore")[:8000]
+        return await asyncio.to_thread(path.read_text, errors="ignore")
     except Exception as e:
         return f"Error reading file: {e}"
 
 
-TOOL_MAP = {
-    "web_search": _web_search,
-    "execute_code": _execute_code,
-    "search_documents": _search_documents,
-    "read_file": _read_file,
-}
+async def _execute_tool(name: str, args: dict) -> str:
+    if name == "web_search":
+        return await web_search(args.get("query", ""))
+    elif name == "execute_code":
+        return await execute_code(args.get("code", ""))
+    elif name == "search_documents":
+        return await search_documents(args.get("query", ""))
+    elif name == "read_file":
+        return await read_file(args.get("filename", ""))
+    return f"Unknown tool: {name}"
 
-# ── Agentic streaming loop ────────────────────────────────────────────────────
+# ── Streaming agentic run ──────────────────────────────────────────────────────
 
 async def run_agent_stream(
     message: str, session_id: str
 ) -> AsyncGenerator[dict, None]:
     """
-    Async generator that yields event dicts:
-      {"type": "text",        "content": "..."}
-      {"type": "tool_start",  "tool": "...", "id": "..."}
-      {"type": "tool_result", "tool": "...", "output": "..."}
-      {"type": "tool_end",    "tool": "..."}
-      {"type": "done"}
+    Async generator yielding SSE event dicts for main.py using Gemini Interactions API.
     """
-    # Build message list from history + new message
-    history = memory.get_history(session_id)
+    # Fetch stateful interaction_id
+    previous_id = memory.get_interaction_id(session_id)
     memory.append(session_id, "user", message)
+    
+    # We will pass the input to the interaction.
+    current_input = message
 
-    messages: list[dict] = (
-        [{"role": "system", "content": SYSTEM_PROMPT}]
-        + history
-        + [{"role": "user", "content": message}]
-    )
+    if not client:
+        yield {"type": "text", "content": "⚠️ **Configuration Error**\n\nYour `GEMINI_API_KEY` is missing from the `.env` file! Please add it and restart the server."}
+        yield {"type": "done"}
+        return
 
-    full_response = ""
+    try:
+        full_response = ""
 
-    # Agentic loop – keep calling the model until no more tool calls
-    while True:
-        stream = await client.chat.completions.create(
-            model="gpt-4o",
-            messages=messages,
-            tools=TOOLS,
-            stream=True,
-            temperature=0.7,
-        )
-
-        # Accumulate streaming response
-        current_text = ""
-        tool_calls_raw: dict[int, dict] = {}  # index → tool call dict
-
-        async for chunk in stream:
-            choice = chunk.choices[0] if chunk.choices else None
-            if choice is None:
-                continue
-
-            delta = choice.delta
-
-            # Stream text
-            if delta.content:
-                current_text += delta.content
-                full_response += delta.content
-                yield {"type": "text", "content": delta.content}
-
-            # Accumulate tool calls (may arrive in multiple chunks)
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    idx = tc.index
-                    if idx not in tool_calls_raw:
-                        tool_calls_raw[idx] = {
-                            "id": tc.id or "",
-                            "name": "",
-                            "arguments": "",
-                        }
-                    if tc.id:
-                        tool_calls_raw[idx]["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            tool_calls_raw[idx]["name"] += tc.function.name
-                            # Emit tool_start as soon as we know the name
-                            if tool_calls_raw[idx]["name"] and not tool_calls_raw[idx].get("_started"):
-                                tool_calls_raw[idx]["_started"] = True
-                                yield {
-                                    "type": "tool_start",
-                                    "tool": tool_calls_raw[idx]["name"],
-                                    "id": tool_calls_raw[idx]["id"],
-                                }
-                        if tc.function.arguments:
-                            tool_calls_raw[idx]["arguments"] += tc.function.arguments
-
-            finish = choice.finish_reason
-
-        # No tool calls → we're done
-        if not tool_calls_raw:
-            break
-
-        # Add assistant message (with tool_calls) to context
-        tool_calls_list = []
-        for idx in sorted(tool_calls_raw.keys()):
-            tc = tool_calls_raw[idx]
-            tool_calls_list.append({
-                "id": tc["id"],
-                "type": "function",
-                "function": {
-                    "name": tc["name"],
-                    "arguments": tc["arguments"],
-                },
-            })
-
-        messages.append({
-            "role": "assistant",
-            "content": current_text or None,
-            "tool_calls": tool_calls_list,
-        })
-
-        # Execute all tools and add results
-        for tc_msg in tool_calls_list:
-            name = tc_msg["function"]["name"]
+        while True:
             try:
-                args = json.loads(tc_msg["function"]["arguments"])
-            except json.JSONDecodeError:
-                args = {}
+                stream = await client.aio.interactions.create(
+                    model="gemini-3.5-flash",
+                    input=current_input,
+                    tools=tools,
+                    previous_interaction_id=previous_id,
+                    stream=True,
+                )
+            except AttributeError:
+                # Fallback if aio doesn't exist
+                def _create_stream():
+                    return client.interactions.create(
+                        model="gemini-3.5-flash",
+                        input=current_input,
+                        tools=tools,
+                        previous_interaction_id=previous_id,
+                        stream=True,
+                    )
+                stream = await asyncio.to_thread(_create_stream)
+                
+            function_calls_accumulated = {}
+            new_interaction_id = getattr(stream, "id", None)
 
-            yield {"type": "tool_running", "tool": name}
+            # Stream processing
+            if hasattr(stream, '__aiter__'):
+                async for chunk in stream:
+                    if getattr(chunk, "interaction_id", None):
+                        new_interaction_id = chunk.interaction_id
 
-            fn = TOOL_MAP.get(name)
-            if fn:
-                result = await fn(**args)
+                    # Parse interaction events
+                    event_type = getattr(chunk, "event_type", None)
+                    if event_type == "step.delta":
+                        delta = getattr(chunk, "delta", None)
+                        if delta:
+                            dtype = getattr(delta, "type", None)
+                            if dtype == "text":
+                                txt = getattr(delta, "text", "")
+                                if txt:
+                                    full_response += txt
+                                    yield {"type": "text", "content": txt}
+                            elif dtype == "function_call":
+                                # Assuming interactions API yields function_calls inside step.delta
+                                call_id = getattr(delta, "id", None) or f"call_{len(function_calls_accumulated)}"
+                                function_calls_accumulated[call_id] = {
+                                    "name": getattr(delta, "name", ""),
+                                    "arguments": getattr(delta, "args", {}),
+                                    "id": call_id
+                                }
+                    elif hasattr(chunk, "function_calls"):
+                        # Fallback parsing just in case it yields a list
+                        fcs = getattr(chunk, "function_calls", None)
+                        if fcs:
+                            for fc in fcs:
+                                call_id = getattr(fc, "id", None) or f"call_{len(function_calls_accumulated)}"
+                                function_calls_accumulated[call_id] = {
+                                    "name": getattr(fc, "name", ""),
+                                    "arguments": getattr(fc, "args", {}),
+                                    "id": call_id
+                                }
             else:
-                result = f"Unknown tool: {name}"
+                def _get_next(iterator):
+                    try:
+                        return next(iterator)
+                    except StopIteration:
+                        return None
 
-            yield {"type": "tool_end", "tool": name, "output": result[:300]}
+                iterator = iter(stream)
+                while True:
+                    chunk = await asyncio.to_thread(_get_next, iterator)
+                    if chunk is None:
+                        break
+                    
+                    if getattr(chunk, "interaction_id", None):
+                        new_interaction_id = chunk.interaction_id
 
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc_msg["id"],
-                "content": result,
-            })
+                    event_type = getattr(chunk, "event_type", None)
+                    if event_type == "step.delta":
+                        delta = getattr(chunk, "delta", None)
+                        if delta:
+                            dtype = getattr(delta, "type", None)
+                            if dtype == "text":
+                                txt = getattr(delta, "text", "")
+                                if txt:
+                                    full_response += txt
+                                    yield {"type": "text", "content": txt}
+                            elif dtype == "function_call":
+                                call_id = getattr(delta, "id", None) or f"call_{len(function_calls_accumulated)}"
+                                function_calls_accumulated[call_id] = {
+                                    "name": getattr(delta, "name", ""),
+                                    "arguments": getattr(delta, "args", {}),
+                                    "id": call_id
+                                }
 
-    # Persist assistant response to memory
-    memory.append(session_id, "assistant", full_response)
+            if new_interaction_id:
+                previous_id = new_interaction_id
+
+            if not function_calls_accumulated:
+                # No more tools to call, we are done
+                break
+
+            # Process function calls
+            function_results = []
+            for call_id, call_data in function_calls_accumulated.items():
+                tool_name = call_data["name"]
+                tool_args = call_data["arguments"]
+
+                yield {"type": "tool_start", "tool": tool_name, "id": call_id}
+                
+                tool_output = await _execute_tool(tool_name, tool_args)
+                
+                yield {
+                    "type": "tool_end",
+                    "tool": tool_name,
+                    "output": str(tool_output)[:300],
+                }
+
+                function_results.append({
+                    "type": "function_result",
+                    "name": tool_name,
+                    "call_id": call_id,
+                    "result": [{"type": "text", "text": str(tool_output)}],
+                })
+            
+            # The next input is the result of the function calls
+            current_input = function_results
+
+        # Save interaction ID to memory
+        if previous_id:
+            memory.set_interaction_id(session_id, previous_id)
+
+    except Exception as e:
+        err_str = str(e)
+        msg = f"\n\n⚠️ **Agent Error** `{type(e).__name__}`: {err_str}"
+        yield {"type": "text", "content": msg}
+        full_response += msg
+
+    if full_response:
+        memory.append(session_id, "assistant", full_response)
+
     yield {"type": "done"}

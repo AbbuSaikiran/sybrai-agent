@@ -96,8 +96,8 @@ function createAIMessage() {
   msg.innerHTML = `
     <div class="msg-avatar">AI</div>
     <div class="msg-body">
-      <div class="msg-bubble" id="streamBubble">
-        <span class="cursor" id="streamCursor"></span>
+      <div class="msg-bubble">
+        <span class="cursor"></span>
       </div>
     </div>
   `;
@@ -185,8 +185,7 @@ async function sendMessage() {
   addUserMessage(text);
 
   const aiMsg = createAIMessage();
-  const bubble = document.getElementById("streamBubble");
-  const cursor = document.getElementById("streamCursor");
+  const bubble = aiMsg.querySelector(".msg-bubble");
 
   let accText = "";
   let activeToolName = null;
@@ -233,11 +232,17 @@ async function sendMessage() {
             accText += event.content;
             // Update bubble with markdown
             const rendered = renderMarkdown(accText);
-            bubble.innerHTML = rendered + '<span class="cursor" id="streamCursor"></span>';
+            bubble.innerHTML = rendered + '<span class="cursor"></span>';
             // Syntax highlight
             bubble.querySelectorAll("pre code").forEach(el => hljs.highlightElement(el));
             scrollToBottom(false);
             break;
+            
+          default:
+            // DEBUG: Render raw events to the screen if they are not tool/done/session/text
+            if (!["tool_start", "tool_running", "tool_end", "done", "session"].includes(event.type)) {
+                bubble.innerHTML += `<div style="color: yellow; font-size: 10px;">Event: ${JSON.stringify(event)}</div>`;
+            }
 
           case "tool_start":
             activeToolName = event.tool;
@@ -268,7 +273,7 @@ async function sendMessage() {
 
           case "done":
             // Remove cursor
-            const cur = document.getElementById("streamCursor");
+            const cur = bubble.querySelector(".cursor");
             if (cur) cur.remove();
             // Final render
             bubble.innerHTML = renderMarkdown(accText);
@@ -278,11 +283,16 @@ async function sendMessage() {
         }
       }
     }
+    
+    // DEBUG: If stream ended but accText is empty
+    if (!accText) {
+       bubble.innerHTML += `<div style="color: orange; font-size: 10px;">Stream ended, but no text was received.</div>`;
+    }
 
   } catch (err) {
     console.error("Stream error:", err);
     bubble.innerHTML = `<span style="color:var(--red)">Error: ${err.message}. Make sure the backend is running on port 8000.</span>`;
-    const cur = document.getElementById("streamCursor");
+    const cur = bubble.querySelector(".cursor");
     if (cur) cur.remove();
   } finally {
     isStreaming = false;

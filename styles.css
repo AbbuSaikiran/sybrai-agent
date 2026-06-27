@@ -360,6 +360,7 @@ body {
   gap: 12px;
   max-width: 820px;
   width: 100%;
+  margin: 0 auto;
   animation: fadeUp .25s ease forwards;
 }
 
@@ -368,8 +369,8 @@ body {
   to   { opacity: 1; transform: none; }
 }
 
-.msg.user { flex-direction: row-reverse; align-self: flex-end; }
-.msg.ai   { align-self: flex-start; }
+.msg.user { flex-direction: row-reverse; }
+.msg.ai   { }
 
 .msg-avatar {
   width: 32px; height: 32px;
@@ -393,7 +394,10 @@ body {
   color: var(--purple);
 }
 
-.msg-body { flex: 1; min-width: 0; }
+.msg-body {
+  min-width: 0;
+  max-width: calc(100% - 44px);
+}
 
 .msg-bubble {
   padding: 14px 18px;
